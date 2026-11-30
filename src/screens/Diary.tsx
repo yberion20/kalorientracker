@@ -8,6 +8,7 @@ import { parseHealthText, shortcutUrl } from "../lib/health";
 import { MEALS, type Meal, addDays, fmt, formatAmount, formatDayLabel, goalsForDay, sum, todayISO } from "../lib/nutrition";
 import { FastingStatusCard } from "../components/FastingCard";
 import { AddFood } from "./AddFood";
+import { dayExportText } from "../lib/dayExport";
 
 export function Diary({
   date,
@@ -53,6 +54,21 @@ export function Diary({
     setUndo({ entry: e, timer });
   };
 
+  const flash = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2200);
+  };
+
+  const exportDay = async () => {
+    const text = dayExportText({ date, entries, goals, water, health });
+    try {
+      await navigator.clipboard.writeText(text);
+      flash(entries.length ? "Tag als JSON kopiert ✓" : "Kopiert – an diesem Tag ist noch nichts eingetragen");
+    } catch {
+      flash("Kopieren nicht möglich – Zugriff auf die Zwischenablage verweigert");
+    }
+  };
+
   const setWater = (ml: number) => db.water.put({ date, ml: Math.max(0, ml) });
 
   const pasteHealth = async () => {
@@ -86,13 +102,16 @@ export function Diary({
           ›
         </button>
       </div>
-      {date !== todayISO() && (
-        <div style={{ textAlign: "center", marginTop: -6, marginBottom: 10 }}>
+      <div className="row" style={{ justifyContent: "center", gap: 8, marginTop: -6, marginBottom: 10 }}>
+        {date !== todayISO() && (
           <button className="chip" onClick={() => setDate(todayISO())}>
             Zu heute
           </button>
-        </div>
-      )}
+        )}
+        <button className="chip" onClick={exportDay} aria-label="Tag in die Zwischenablage kopieren">
+          📋 Tag kopieren
+        </button>
+      </div>
 
       {backupDue && (
         <div className="notice warn" style={{ marginBottom: 12 }} onClick={goToSettings}>
@@ -135,7 +154,7 @@ export function Diary({
         const list = byMeal(m.id);
         const mt = sum(list.map((e) => e.nutrients));
         return (
-          <div className="card" key={m.id}>
+          <div className="card meal-card" key={m.id}>
             <div className="meal-head">
               <div className="meal-icon">{m.icon}</div>
               <div className="grow">
@@ -191,8 +210,7 @@ export function Diary({
                 className="chip"
                 onClick={async () => {
                   const n = await copyMeal(addDays(date, -1), date, m.id);
-                  setNotice(n ? `${n} Einträge von gestern kopiert` : `Gestern gab es kein ${m.label}`);
-                  setTimeout(() => setNotice(null), 2200);
+                  flash(n ? `${n} Einträge von gestern kopiert` : `Gestern gab es kein ${m.label}`);
                 }}
               >
                 ↻ Von gestern

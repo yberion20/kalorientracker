@@ -259,3 +259,26 @@ describe("Kamera-Ausschnitt", async () => {
     expect(visibleRegion(1080, 1920, 300, 400)).toEqual({ sx: 0, sy: 240, sw: 1080, sh: 1440 });
   });
 });
+
+describe("Tagesexport", async () => {
+  const { dayExport } = await import("./dayExport");
+  const n = (kcal: number) => ({ kcal, protein: 10, carbs: 20, fat: 5 });
+  const e = (id: string, meal: string, name: string, amount: number, kcal: number, extra: Record<string, unknown> = {}) =>
+    ({ id, date: "2026-11-29", meal, food: { name, unit: "g", source: "generic", per100: n(100) }, amount, nutrients: n(kcal), createdAt: Number(id), ...extra }) as never;
+
+  it("fasst Summe, Mahlzeiten und Mengen zusammen", () => {
+    const out = dayExport({
+      date: "2026-11-29",
+      entries: [
+        e("2", "lunch", "Reis", 125, 450),
+        e("1", "breakfast", "Haferflocken", 60, 222, { portion: { label: "Portion", size: 60, count: 1 } }),
+      ],
+      goals: { kcal: 2000, protein: 150, carbs: 200, fat: 67 },
+    });
+    expect(out.total.kcal).toBe(672);
+    expect(out.meals.map((m) => m.meal)).toEqual(["Frühstück", "Mittagessen"]);
+    expect(out.meals[0].items[0]).toMatchObject({ name: "Haferflocken", amount: 60, unit: "g", portion: "1 × Portion (60 g)", kcal: 222 });
+    expect(out.goal?.kcal).toBe(2000);
+    expect(out.total).not.toHaveProperty("sugar_g");
+  });
+});
