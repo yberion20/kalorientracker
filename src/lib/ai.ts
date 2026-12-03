@@ -38,6 +38,9 @@ Regeln:
 - Ist eine Verpackung mit Nährwerttabelle lesbar, übernimm die Werte pro 100 g/ml exakt von dort.
 - Gemischte Gerichte (z. B. Lasagne) als eine Position, wenn sich die Komponenten nicht sinnvoll trennen lassen.
 - Ist auf dem Bild kein Essen zu sehen, gib eine leere Liste zurück und erkläre es in notes.
+- Gibt der Nutzer Hinweise oder Korrekturen, haben sie Vorrang vor dem, was du auf dem Foto zu sehen glaubst.
+- Nennt der Nutzer ein Rohgewicht (z. B. "100 g roher Reis"), trage genau diese Menge mit den Nährwerten des rohen Lebensmittels ein.
+- Gibt der Nutzer ein Rezept an, berechne die Zutaten daraus und rechne sie auf den gegessenen Anteil um (Anteil laut Nutzer, sonst anhand des Fotos bzw. der Portionszahl schätzen). Schreibe in notes, welchen Anteil du angenommen hast.
 Antworte ausschließlich auf Deutsch.`;
 
 function client(apiKey: string) {
@@ -93,6 +96,34 @@ export function analyzePhoto(apiKey: string, model: string, jpegBase64: string, 
       text: `Was ist auf diesem Foto zu sehen? Schätze Lebensmittel, Mengen und Nährwerte.${hint ? `\nZusatzinfo vom Nutzer: ${hint}` : ""}`,
     },
   ]);
+}
+
+/**
+ * Überarbeitet eine Schätzung anhand von Hinweisen des Nutzers
+ * (z. B. „100 g roher Reis“ oder ein eingefügtes Rezept).
+ */
+export function refineEstimate(
+  apiKey: string,
+  model: string,
+  { photoBase64, description, previous, hints }: { photoBase64?: string; description?: string; previous: AiResult; hints: string[] },
+) {
+  const content: Content = [];
+  if (photoBase64) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: photoBase64 } });
+  const earlier = hints.slice(0, -1);
+  content.push({
+    type: "text",
+    text: [
+      photoBase64 ? "Auf dem Foto ist meine Mahlzeit." : "",
+      description ? `Meine ursprüngliche Beschreibung:\n${description}` : "",
+      `Deine bisherige Schätzung (Mengen habe ich eventuell schon selbst angepasst):\n${JSON.stringify(previous.items)}`,
+      earlier.length ? `Meine früheren Hinweise (sind schon eingeflossen, gelten aber weiter):\n${earlier.map((h) => `- ${h}`).join("\n")}` : "",
+      `Mein neuer Hinweis dazu:\n<hinweis>\n${hints[hints.length - 1]}\n</hinweis>`,
+      "Überarbeite die Schätzung entsprechend und gib die vollständige neue Liste zurück. Meine Angaben haben Vorrang vor dem Foto.",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  });
+  return run(apiKey, model, content);
 }
 
 /** Prüft den API-Key mit einer minimalen Anfrage. */

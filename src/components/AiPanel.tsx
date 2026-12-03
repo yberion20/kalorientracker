@@ -1,7 +1,7 @@
 import { useLiveQuery } from "dexie-react-hooks";
 import { useEffect, useRef, useState } from "react";
 import { getSettings } from "../db";
-import { type AiResult, analyzePhoto, analyzeText, fileToJpegBase64 } from "../lib/ai";
+import { type AiResult, analyzePhoto, analyzeText, fileToJpegBase64, refineEstimate } from "../lib/ai";
 import { type FoodSnapshot, type Nutrients, fmt, scale, sum } from "../lib/nutrition";
 import { NumberInput, NutriGrid } from "./ui";
 
@@ -111,6 +111,7 @@ export function PhotoAnalysis({
       <AiReview
         result={result}
         photoUrl={photo.previewUrl}
+        onRefine={(previous, hints) => refineEstimate(cfg.apiKey!, cfg.model, { photoBase64: photo.base64, previous, hints })}
         onAdd={(items) => {
           onAdd(items);
           onDone();
@@ -149,27 +150,81 @@ export function PhotoAnalysis({
 }
 
 /** Bearbeitbare Vorschau einer KI-Schätzung. */
+const toEditItems = (r: AiResult): EditItem[] =>
+  r.items.map((i) => ({
+    include: true,
+    name: i.name,
+    amount: Math.round(i.amount),
+    unit: i.unit,
+    confidence: i.confidence,
+    per100: { kcal: i.kcal_per_100, protein: i.protein_per_100, carbs: i.carbs_per_100, fat: i.fat_per_100 },
+  }));
+
+/** Aktueller Stand der Liste (inkl. eigener Änderungen) als Grundlage für die Überarbeitung. */
+const fromEditItems = (items: EditItem[], notes: string): AiResult => ({
+  notes,
+  items: items
+    .filter((i) => i.include && i.amount)
+    .map((i) => ({
+      name: i.name,
+      amount: i.amount as number,
+      unit: i.unit,
+      kcal_per_100: round1(i.per100.kcal),
+      protein_per_100: round1(i.per100.protein),
+      carbs_per_100: round1(i.per100.carbs),
+      fat_per_100: round1(i.per100.fat),
+      confidence: i.confidence as AiResult["items"][number]["confidence"],
+    })),
+});
+
 export function AiReview({
   result,
   photoUrl,
   onAdd,
   onDiscard,
+  onRefine,
 }: {
   result: AiResult;
   photoUrl?: string;
   onAdd: AddFn;
   onDiscard: () => void;
+  /** KI mit Hinweisen des Nutzers neu schätzen lassen */
+  onRefine?: (previous: AiResult, hints: string[]) => Promise<AiResult>;
 }) {
-  const [items, setItems] = useState<EditItem[]>(() =>
-    result.items.map((i) => ({
-      include: true,
-      name: i.name,
-      amount: Math.round(i.amount),
-      unit: i.unit,
-      confidence: i.confidence,
-      per100: { kcal: i.kcal_per_100, protein: i.protein_per_100, carbs: i.carbs_per_100, fat: i.fat_per_100 },
-    })),
-  );
+  const [items, setItems] = useState<EditItem[]>(() => toEditItems(result));
+  const [notes, setNotes] = useState(result.notes);
+  const [hint, setHint] = useState("");
+  const [hints, setHints] = useState<string[]>([]);
+  const [refining, setRefining] = useState(false);
+  const [refineError, setRefineError] = useState<string | null>(null);
+
+  const refine = async () => {
+    if (!onRefine || !hint.trim()) return;
+    const all = [...hints, hint.trim()];
+    setRefining(true);
+    setRefineError(null);
+    try {
+      const next = await onRefine(fromEditItems(items, notes), all);
+      setItems(toEditItems(next));
+      setNotes(next.notes);
+      setHints(all);
+      setHint("");
+    } catch (e) {
+      setRefineError((e as Error).message);
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  const pasteHint = async () => {
+    try {
+      const t = (await navigator.clipboard.readText()).trim();
+      if (t) setHint((h) => (h.trim() ? `${h.trimEnd()}\n${t}` : t));
+      else setRefineError("Die Zwischenablage ist leer.");
+    } catch {
+      setRefineError("Kein Zugriff auf die Zwischenablage. Du kannst den Text auch lange ins Feld tippen und „Einfügen“ wählen.");
+    }
+  };
   const chosen = items.filter((i) => i.include && i.amount);
   const total = sum(chosen.map((i) => scale(i.per100, i.amount || 0)));
   const update = (idx: number, patch: Partial<EditItem>) => setItems((list) => list.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -177,7 +232,7 @@ export function AiReview({
   return (
     <div className="stack">
       {photoUrl && <img className="photo-preview" src={photoUrl} alt="" />}
-      {result.notes && <div className="notice">{result.notes}</div>}
+      {notes && <div className="notice">{notes}</div>}
       {items.length === 0 ? (
         <div className="empty">Keine Lebensmittel erkannt.</div>
       ) : (
@@ -226,9 +281,44 @@ export function AiReview({
         </div>
       )}
       {items.length > 0 && <NutriGrid n={total} />}
+
+      {onRefine && (
+        <div className="card stack">
+          <h3>💬 Hinweis an die KI</h3>
+          {hints.length > 0 && (
+            <div className="small muted">
+              Bisher berücksichtigt:
+              {hints.map((h, i) => (
+                <div key={i} className="ellipsis">
+                  • {h.split("\n")[0]}
+                  {h.includes("\n") ? " …" : ""}
+                </div>
+              ))}
+            </div>
+          )}
+          <textarea
+            className="input"
+            rows={3}
+            placeholder="z. B. „Das waren 100 g roher Reis“, „ohne Soße“, „ich hatte die Hälfte“ – oder ein Rezept einfügen"
+            value={hint}
+            onChange={(e) => setHint(e.target.value)}
+            disabled={refining}
+          />
+          <div className="row">
+            <button className="btn" onClick={pasteHint} disabled={refining}>
+              📋 Einfügen
+            </button>
+            <button className="btn primary grow" onClick={refine} disabled={refining || !hint.trim()}>
+              {refining ? <span className="spinner" /> : "↻ Neu schätzen"}
+            </button>
+          </div>
+          {refineError && <div className="notice error small">{refineError}</div>}
+        </div>
+      )}
+
       <button
         className="btn primary block"
-        disabled={!chosen.length}
+        disabled={!chosen.length || refining}
         onClick={() =>
           onAdd(
             chosen.map((i) => ({
@@ -272,6 +362,7 @@ export function AiPanel({ onAdd, goToSettings }: { onAdd: AddFn; goToSettings?: 
     return (
       <AiReview
         result={result}
+        onRefine={(previous, hints) => refineEstimate(cfg.apiKey!, cfg.model, { description: text, previous, hints })}
         onAdd={(items) => {
           onAdd(items);
           setResult(null);
