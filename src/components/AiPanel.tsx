@@ -55,6 +55,93 @@ export function NoKeyNotice({ goToSettings }: { goToSettings?: () => void }) {
   );
 }
 
+/** Textfeld für Zusatzinfos an die KI: tippen, aus der Zwischenablage einfügen oder diktieren. */
+function HintBox({
+  value,
+  onChange,
+  placeholder,
+  disabled,
+  rows = 3,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  disabled?: boolean;
+  rows?: number;
+}) {
+  const [listening, setListening] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const recRef = useRef<SpeechRec | null>(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const Speech = getSpeech();
+
+  useEffect(() => () => recRef.current?.stop(), []);
+
+  const append = (t: string) => {
+    const cur = valueRef.current;
+    onChange(cur.trim() ? `${cur.trimEnd()}\n${t}` : t);
+  };
+
+  const paste = async () => {
+    setMsg(null);
+    try {
+      const t = (await navigator.clipboard.readText()).trim();
+      if (t) append(t);
+      else setMsg("Die Zwischenablage ist leer.");
+    } catch {
+      setMsg("Kein Zugriff auf die Zwischenablage. Du kannst auch lange ins Feld tippen und „Einfügen“ wählen.");
+    }
+  };
+
+  const toggleMic = () => {
+    if (!Speech) return;
+    if (listening) {
+      recRef.current?.stop();
+      return;
+    }
+    const rec = new Speech();
+    rec.lang = "de-DE";
+    rec.continuous = true;
+    rec.interimResults = false;
+    const base = valueRef.current.trim() ? valueRef.current.trimEnd() + " " : "";
+    rec.onresult = (e) => {
+      let t = "";
+      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+      onChange(base + t);
+    };
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    recRef.current = rec;
+    rec.start();
+    setListening(true);
+  };
+
+  return (
+    <>
+      <textarea
+        className="input"
+        rows={rows}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+      />
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn small" onClick={paste} disabled={disabled}>
+          📋 Einfügen
+        </button>
+        {Speech && (
+          <button className={`btn small${listening ? " primary" : ""}`} onClick={toggleMic} disabled={disabled}>
+            {listening ? "■ Stopp" : "🎤 Diktieren"}
+          </button>
+        )}
+      </div>
+      {msg && <div className="notice error small">{msg}</div>}
+    </>
+  );
+}
+
 /** Foto an die KI schicken und das Ergebnis zur Prüfung anzeigen. */
 export function PhotoAnalysis({
   photo,
@@ -69,10 +156,10 @@ export function PhotoAnalysis({
 }) {
   const cfg = useAiConfig();
   const [hint, setHint] = useState("");
-  const [state, setState] = useState<"busy" | "error" | "done">("busy");
+  // Erst das Foto zeigen: Der Nutzer kann Infos ergänzen und startet die Analyse selbst.
+  const [state, setState] = useState<"compose" | "busy" | "error" | "done">("compose");
   const [error, setError] = useState("");
   const [result, setResult] = useState<AiResult | null>(null);
-  const started = useRef(false);
 
   const run = async (h = hint) => {
     if (!cfg?.apiKey) return;
@@ -85,14 +172,6 @@ export function PhotoAnalysis({
       setState("error");
     }
   };
-
-  useEffect(() => {
-    if (cfg?.apiKey && !started.current) {
-      started.current = true;
-      run("");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfg?.apiKey]);
 
   if (!cfg) return null;
   if (!cfg.apiKey)
@@ -111,6 +190,7 @@ export function PhotoAnalysis({
       <AiReview
         result={result}
         photoUrl={photo.previewUrl}
+        initialHints={hint.trim() ? [hint.trim()] : []}
         onRefine={(previous, hints) => refineEstimate(cfg.apiKey!, cfg.model, { photoBase64: photo.base64, previous, hints })}
         onAdd={(items) => {
           onAdd(items);
@@ -128,22 +208,24 @@ export function PhotoAnalysis({
           <span className="spinner" /> <span className="muted">KI analysiert das Foto …</span>
         </div>
       )}
-      {state === "error" && (
+      {(state === "compose" || state === "error") && (
         <>
-          <div className="notice error">{error}</div>
-          <input
-            className="input"
-            placeholder="Optional: Zusatzinfo, z. B. „mit Olivenöl gebraten“"
-            value={hint}
-            onChange={(e) => setHint(e.target.value)}
-          />
+          {state === "error" && <div className="notice error">{error}</div>}
+          <div className="card stack">
+            <h3>💬 Infos für die KI (optional)</h3>
+            <HintBox
+              value={hint}
+              onChange={setHint}
+              placeholder="z. B. „100 g roher Reis“, „mit 1 EL Olivenöl gebraten“, „ich esse nur die Hälfte“ – oder ein Rezept einfügen"
+            />
+          </div>
           <button className="btn primary block" onClick={() => run()}>
-            Nochmal versuchen
+            {state === "error" ? "Nochmal versuchen" : "🔍 Dieses Bild analysieren"}
           </button>
         </>
       )}
       <button className="btn block" onClick={onDone}>
-        {state === "busy" ? "Abbrechen" : "Zurück zur Kamera"}
+        {state === "busy" ? "Abbrechen" : "📷 Anderes Foto"}
       </button>
     </div>
   );
@@ -183,6 +265,7 @@ export function AiReview({
   onAdd,
   onDiscard,
   onRefine,
+  initialHints = [],
 }: {
   result: AiResult;
   photoUrl?: string;
@@ -190,11 +273,13 @@ export function AiReview({
   onDiscard: () => void;
   /** KI mit Hinweisen des Nutzers neu schätzen lassen */
   onRefine?: (previous: AiResult, hints: string[]) => Promise<AiResult>;
+  /** Hinweise, die schon in die erste Analyse eingeflossen sind */
+  initialHints?: string[];
 }) {
   const [items, setItems] = useState<EditItem[]>(() => toEditItems(result));
   const [notes, setNotes] = useState(result.notes);
   const [hint, setHint] = useState("");
-  const [hints, setHints] = useState<string[]>([]);
+  const [hints, setHints] = useState<string[]>(initialHints);
   const [refining, setRefining] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
 
@@ -216,15 +301,6 @@ export function AiReview({
     }
   };
 
-  const pasteHint = async () => {
-    try {
-      const t = (await navigator.clipboard.readText()).trim();
-      if (t) setHint((h) => (h.trim() ? `${h.trimEnd()}\n${t}` : t));
-      else setRefineError("Die Zwischenablage ist leer.");
-    } catch {
-      setRefineError("Kein Zugriff auf die Zwischenablage. Du kannst den Text auch lange ins Feld tippen und „Einfügen“ wählen.");
-    }
-  };
   const chosen = items.filter((i) => i.include && i.amount);
   const total = sum(chosen.map((i) => scale(i.per100, i.amount || 0)));
   const update = (idx: number, patch: Partial<EditItem>) => setItems((list) => list.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -296,22 +372,15 @@ export function AiReview({
               ))}
             </div>
           )}
-          <textarea
-            className="input"
-            rows={3}
-            placeholder="z. B. „Das waren 100 g roher Reis“, „ohne Soße“, „ich hatte die Hälfte“ – oder ein Rezept einfügen"
+          <HintBox
             value={hint}
-            onChange={(e) => setHint(e.target.value)}
+            onChange={setHint}
             disabled={refining}
+            placeholder="z. B. „Das waren 100 g roher Reis“, „ohne Soße“, „ich hatte die Hälfte“ – oder ein Rezept einfügen"
           />
-          <div className="row">
-            <button className="btn" onClick={pasteHint} disabled={refining}>
-              📋 Einfügen
-            </button>
-            <button className="btn primary grow" onClick={refine} disabled={refining || !hint.trim()}>
-              {refining ? <span className="spinner" /> : "↻ Neu schätzen"}
-            </button>
-          </div>
+          <button className="btn primary block" onClick={refine} disabled={refining || !hint.trim()}>
+            {refining ? <span className="spinner" /> : "↻ Neu schätzen"}
+          </button>
           {refineError && <div className="notice error small">{refineError}</div>}
         </div>
       )}
