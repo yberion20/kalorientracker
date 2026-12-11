@@ -1,5 +1,5 @@
 import { useLiveQuery } from "dexie-react-hooks";
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { AiPanel, PhotoAnalysis } from "../components/AiPanel";
 import { AmountSheet, sourceLabel } from "../components/AmountSheet";
 import { CustomFoodForm, QuickAddForm } from "../components/CustomFoodForm";
@@ -108,6 +108,7 @@ type Catalog = Awaited<ReturnType<typeof loadCatalog>>;
 
 function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; onQuickAdd: (f: FoodSnapshot, sel: Selection) => void }) {
   const [q, setQ] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<"recent" | "frequent" | "fav" | "custom">("recent");
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogError, setCatalogError] = useState(false);
@@ -182,17 +183,35 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
 
   return (
     <div>
-      <input
-        className="input"
-        type="search"
-        placeholder="Lebensmittel suchen …"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        enterKeyHint="search"
-        autoCorrect="off"
-        autoCapitalize="off"
-        spellCheck={false}
-      />
+      <div className="search-field">
+        <input
+          ref={searchRef}
+          className="input"
+          type="search"
+          placeholder="Lebensmittel suchen …"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          enterKeyHint="search"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+        />
+        {q && (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label="Suche löschen"
+            // pointerdown statt click: Das Feld behält den Fokus, die Tastatur bleibt offen.
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setQ("");
+              searchRef.current?.focus();
+            }}
+          >
+            ✕
+          </button>
+        )}
+      </div>
 
       {!query && (
         <>
