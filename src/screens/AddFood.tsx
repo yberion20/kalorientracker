@@ -6,10 +6,10 @@ import { CustomFoodForm, QuickAddForm } from "../components/CustomFoodForm";
 import { type CapturedPhoto, Scanner } from "../components/Scanner";
 import { FoodThumb, Sheet } from "../components/ui";
 import { type Food, type SavedMeal, db, dismissFavoriteSuggestion, ensureFood, foodKey, setFavorite, snapshotOf } from "../db";
-import { type FoodSnapshot, type PortionChoice, type Selection, fmt, formatAmount, scale, sum } from "../lib/nutrition";
+import { type FoodSnapshot, type PortionChoice, type Selection, addDays, fmt, formatAmount, scale, sum, todayISO } from "../lib/nutrition";
 import { genericItems, loadCatalog, normalize, searchItems } from "../lib/catalog";
 import { OffError, lookupBarcode, searchOff } from "../lib/off";
-import { FREQUENT_WINDOW, SUGGEST_FAVORITE_MIN, frequentFoods } from "../lib/frequent";
+import { FREQUENT_WINDOW, SORT_DAYS, SUGGEST_FAVORITE_MIN, countByFood, frequentFoods } from "../lib/frequent";
 
 export type AddItem = { food: FoodSnapshot; amount: number; portion?: PortionChoice; fromMeal?: boolean };
 export type AddItems = (items: AddItem[]) => void | Promise<void>;
@@ -125,11 +125,21 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
   // Etwas mehr laden als nötig, weil Mahlzeit- und Schnelleinträge danach herausgefiltert werden.
   const recentEntries = useLiveQuery(() => db.entries.orderBy("createdAt").reverse().limit(FREQUENT_WINDOW * 3).toArray(), []);
 
+  // Einträge der letzten 30 Tage (nach Esstag): danach werden „Häufig“ und „Favoriten“ sortiert.
+  const monthEntries = useLiveQuery(() => db.entries.where("date").aboveOrEqual(addDays(todayISO(), -(SORT_DAYS - 1))).toArray(), []);
+  const monthCounts = useMemo(() => countByFood(monthEntries ?? []), [monthEntries]);
+  const monthBadge = (key: string) => {
+    const n = monthCounts.get(key) ?? 0;
+    return n ? `${n}× in ${SORT_DAYS} Tagen` : undefined;
+  };
+
   const frequent = useMemo(() => {
     if (!recentEntries) return [];
     const byKey = new Map((local ?? []).map((f) => [f.id, f]));
-    return frequentFoods(recentEntries).map((f) => ({ ...f, record: byKey.get(f.key) }));
-  }, [recentEntries, local]);
+    return frequentFoods(recentEntries)
+      .map((f) => ({ ...f, record: byKey.get(f.key), month: monthCounts.get(f.key) ?? 0 }))
+      .sort((a, b) => b.month - a.month || b.count - a.count);
+  }, [recentEntries, local, monthCounts]);
 
   // Häufig genutzt, aber kein Favorit (und der Vorschlag wurde nicht abgelehnt).
   const suggestion = frequent.find((f) => f.count >= SUGGEST_FAVORITE_MIN && !f.record?.favorite && !f.record?.favSuggestDismissed);
@@ -148,13 +158,16 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
         .sort((a, b) => b.favorite - a.favorite || b.useCount - a.useCount)
         .slice(0, 10);
     }
-    if (filter === "fav") return local.filter((f) => f.favorite).sort((a, b) => a.name.localeCompare(b.name));
+    if (filter === "fav")
+      return local
+        .filter((f) => f.favorite)
+        .sort((a, b) => (monthCounts.get(b.id) ?? 0) - (monthCounts.get(a.id) ?? 0) || a.name.localeCompare(b.name));
     if (filter === "custom") return local.filter((f) => f.source === "custom").sort((a, b) => a.name.localeCompare(b.name));
     return local
       .filter((f) => f.lastUsedAt > 0)
       .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
       .slice(0, 30);
-  }, [local, nq, filter]);
+  }, [local, nq, filter, monthCounts]);
 
   const ownKeys = useMemo(() => new Set(localMatches.map((f) => foodKey(f))), [localMatches]);
 
@@ -254,7 +267,7 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
                 <FoodList
                   foods={frequent.map((f) => f.record ?? f.food)}
                   selections={frequent.map((f) => f.selection)}
-                  counts={frequent.map((f) => f.count)}
+                  badges={frequent.map((f) => monthBadge(f.key))}
                   onPick={onPick}
                   onQuickAdd={onQuickAdd}
                 />
@@ -267,7 +280,12 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
           ) : localMatches.length > 0 ? (
             <>
               <div className="section-title" />
-              <FoodList foods={localMatches} onPick={onPick} onQuickAdd={onQuickAdd} />
+              <FoodList
+                foods={localMatches}
+                badges={filter === "fav" ? localMatches.map((f) => monthBadge(f.id)) : undefined}
+                onPick={onPick}
+                onQuickAdd={onQuickAdd}
+              />
             </>
           ) : (
             <div className="empty small">
@@ -348,15 +366,15 @@ function SearchTab({ onPick, onQuickAdd }: { onPick: (f: FoodSnapshot) => void; 
 function FoodList({
   foods,
   selections,
-  counts,
+  badges,
   onPick,
   onQuickAdd,
 }: {
   foods: (FoodSnapshot | Food)[];
   /** Feste Menge je Eintrag (z. B. die am häufigsten genutzte) statt der gemerkten */
   selections?: Selection[];
-  /** Anzahl der Einträge, wird hinter der Menge angezeigt */
-  counts?: number[];
+  /** Zusatz hinter der Menge, z. B. „8× in 30 Tagen“ */
+  badges?: (string | undefined)[];
   onPick: (f: FoodSnapshot) => void;
   onQuickAdd?: (f: FoodSnapshot, sel: Selection) => void;
 }) {
@@ -376,11 +394,16 @@ function FoodList({
                 {f.name}
               </div>
               <div className="small muted ellipsis">
-                {sel
-                  ? `${formatAmount(sel.amount, f.unit, sel.portion)} · ${fmt(scale(f.per100, sel.amount).kcal)} kcal${counts ? ` · ${counts[i]}×` : ""}`
-                  : f.source === "generic" && f.portions?.[0]
-                    ? `1 ${f.portions[0].label} (${fmt(f.portions[0].amount)} ${f.unit}) · ${fmt(scale(f.per100, f.portions[0].amount).kcal)} kcal`
-                    : [f.brand, `${fmt(f.per100.kcal)} kcal / 100 ${f.unit}`].filter(Boolean).join(" · ")}
+                {[
+                  sel
+                    ? `${formatAmount(sel.amount, f.unit, sel.portion)} · ${fmt(scale(f.per100, sel.amount).kcal)} kcal`
+                    : f.source === "generic" && f.portions?.[0]
+                      ? `1 ${f.portions[0].label} (${fmt(f.portions[0].amount)} ${f.unit}) · ${fmt(scale(f.per100, f.portions[0].amount).kcal)} kcal`
+                      : [f.brand, `${fmt(f.per100.kcal)} kcal / 100 ${f.unit}`].filter(Boolean).join(" · "),
+                  badges?.[i],
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </div>
             </div>
             <button

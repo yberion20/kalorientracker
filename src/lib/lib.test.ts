@@ -282,3 +282,17 @@ describe("Tagesexport", async () => {
     expect(out.total).not.toHaveProperty("sugar_g");
   });
 });
+
+describe("Zählung je Lebensmittel", async () => {
+  const { countByFood } = await import("./frequent");
+  const { foodKey } = await import("../db");
+  const food = (name: string, source = "generic") => ({ name, unit: "g", source, per100: { kcal: 100, protein: 1, carbs: 1, fat: 1 } });
+  const e = (name: string, extra: Record<string, unknown> = {}) => ({ food: food(name), amount: 100, ...extra }) as never;
+
+  it("zählt Lebensmitteleinträge, aber keine Mahlzeit- oder Schnelleinträge", () => {
+    const counts = countByFood([e("Apfel"), e("Apfel"), e("Apfel", { fromMeal: true }), e("Banane"), { food: food("Kalorien", "quick") } as never]);
+    expect(counts.get(foodKey(food("Apfel") as never))).toBe(2);
+    expect(counts.get(foodKey(food("Banane") as never))).toBe(1);
+    expect(counts.size).toBe(2);
+  });
+});

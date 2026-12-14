@@ -52,3 +52,17 @@ export function frequentFoods(entries: Entry[], window = FREQUENT_WINDOW, min = 
     .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
     .map(({ lastAt: _lastAt, ...f }) => f);
 }
+
+/** Zeitraum (Tage, inkl. heute) für die Sortierung von „Häufig“ und „Favoriten“. */
+export const SORT_DAYS = 30;
+
+/** Wie oft jedes Lebensmittel eingetragen wurde (ohne Mahlzeit- und Schnelleinträge), nach foodKey. */
+export function countByFood(entries: Entry[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const e of entries) {
+    if (e.fromMeal || e.food.source === "quick") continue;
+    const k = foodKey(e.food);
+    out.set(k, (out.get(k) ?? 0) + 1);
+  }
+  return out;
+}
